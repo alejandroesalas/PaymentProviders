@@ -39,7 +39,8 @@ public class PaymentService {
         PaymentProvider provider = providers.get(providerType);
         PaymentInit init = provider.createPayment(order);
 
-        Payment payment = new Payment(UUID.randomUUID(), orderId, provider.type(), PaymentStatus.CREATED);
+        Payment payment = new Payment(UUID.randomUUID(), orderId, provider.type(), PaymentStatus.PENDING);
+        payment.setProviderReferenceId(init.providerReferenceId());
         payment.setExternalPaymentId(init.externalPaymentId());
         payment.setInitUrl(init.initUrl());
         payment.setRawResponse(init.rawResponse());

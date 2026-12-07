@@ -33,6 +33,12 @@ app:
     connect-timeout-ms: 3000
     read-timeout-ms: 10000
 
+mercadopago:
+  access-token: ${MERCADOPAGO_ACCESS_TOKEN:}
+  webhook-secret: ${MERCADOPAGO_WEBHOOK_SECRET:}
+  base-url: https://api.mercadopago.com
+  sandbox: true
+
 management:
   endpoints:
     web:

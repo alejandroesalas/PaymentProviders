@@ -57,6 +57,46 @@ backend/src/main/java/com/aesalas/paymentlab/
 └── web/            # Controllers + DTOs + GlobalExceptionHandler
 ```
 
+## MercadoPago (Checkout Pro)
+
+Primer provider implementado. Flujo:
+
+1. `POST /api/orders/{id}/payments` con `{"provider": "MERCADOPAGO"}`.
+2. Backend llama `POST https://api.mercadopago.com/checkout/preferences` con items, `external_reference = order.id`, `notification_url`, `back_urls`.
+3. Backend guarda `Payment` con `provider_reference_id = preference_id` y `status = PENDING`.
+4. Response incluye `initUrl` (sandbox o prod según `mercadopago.sandbox`) → frontend redirige.
+5. Usuario paga en MP; MP envía webhook a `POST /webhooks/MERCADOPAGO` con headers `x-signature` + `x-request-id`.
+6. `MercadoPagoSignatureValidator` valida HMAC-SHA256 del template `id:<data.id>;request-id:<req-id>;ts:<ts>;` con `mercadopago.webhook-secret`.
+7. Webhook deduplica por `(provider, event_id)` en `webhook_events`.
+8. `WebhookService` llama `GET /v1/payments/{data.id}` para obtener status + `external_reference` (nuestro `order.id`).
+9. Actualiza `payments.external_payment_id` + `status`, y `orders.status` según mapeo.
+
+### Variables requeridas en `.env`
+
+```
+MERCADOPAGO_ACCESS_TOKEN=TEST-xxxxxxxxxxxxxxxxx
+MERCADOPAGO_WEBHOOK_SECRET=xxxxxxxxxxxxxxxxx
+APP_PUBLIC_URL=https://tu-tunel.ngrok.io   # necesario para notification_url
+```
+
+### Cómo obtener las credenciales
+
+1. https://www.mercadopago.com.co/developers/panel/app → tu app "payments-lab" → **Credenciales de prueba** → copia `Access Token` (empieza con `TEST-`).
+2. Menú **Webhooks** → "Generar clave" → copia el secret.
+3. Exponer el backend al público (MP necesita llamar a `/webhooks/MERCADOPAGO`): `ngrok http 8080` y usar la URL `https://xxxx.ngrok.io` como `APP_PUBLIC_URL`.
+
+## Tests
+
+```powershell
+mvn test
+```
+
+Requiere Docker/Podman corriendo (Testcontainers levanta Postgres 17 para el test de integración).
+
+- `MercadoPagoSignatureValidatorTest` — unit, HMAC verificado contra template conocido.
+- `MercadoPagoProviderTest` — unit + WireMock, stubbea las dos APIs de MP.
+- `MercadoPagoFlowIntegrationTest` — `@SpringBootTest` + Testcontainers + WireMock, flujo E2E: crear orden → iniciar pago → webhook aprobado → BD en `PAID`.
+
 ## Agregar un provider nuevo
 
 1. Agregar el valor al enum `ProviderType`.

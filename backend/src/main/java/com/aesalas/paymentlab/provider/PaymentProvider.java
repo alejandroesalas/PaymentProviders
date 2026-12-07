@@ -1,7 +1,6 @@
 package com.aesalas.paymentlab.provider;
 
 import com.aesalas.paymentlab.domain.Order;
-import com.aesalas.paymentlab.domain.PaymentStatus;
 import com.aesalas.paymentlab.domain.ProviderType;
 import org.springframework.http.HttpHeaders;
 
@@ -11,7 +10,7 @@ public interface PaymentProvider {
 
     PaymentInit createPayment(Order order);
 
-    PaymentStatus fetchStatus(String externalPaymentId);
+    ProviderPaymentDetails fetchDetails(String externalPaymentId);
 
     ProviderWebhookEvent parseWebhook(HttpHeaders headers, String body);
 }
