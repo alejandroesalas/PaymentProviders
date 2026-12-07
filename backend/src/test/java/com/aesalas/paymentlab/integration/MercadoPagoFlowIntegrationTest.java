@@ -6,6 +6,7 @@ import com.aesalas.paymentlab.domain.PaymentStatus;
 import com.aesalas.paymentlab.domain.ProviderType;
 import com.aesalas.paymentlab.repository.OrderRepository;
 import com.aesalas.paymentlab.repository.PaymentRepository;
+import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -30,7 +31,6 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -61,7 +61,6 @@ class MercadoPagoFlowIntegrationTest {
         registry.add("mercadopago.base-url", mp::baseUrl);
         registry.add("mercadopago.access-token", () -> "TEST-it-token");
         registry.add("mercadopago.webhook-secret", () -> WEBHOOK_SECRET);
-        registry.add("mercadopago.sandbox", () -> "true");
         registry.add("app.public-url", () -> "https://it.example.com");
     }
 
@@ -70,7 +69,7 @@ class MercadoPagoFlowIntegrationTest {
     @Autowired PaymentRepository paymentRepo;
 
     @Test
-    void endToEndCheckoutProFlow() throws Exception {
+    void endToEndCheckoutProOrdersFlow() throws Exception {
         // 1. Create order
         String createOrderResponse = mvc.perform(post("/api/orders")
                         .contentType("application/json")
@@ -89,26 +88,35 @@ class MercadoPagoFlowIntegrationTest {
 
         UUID orderId = UUID.fromString(extractJsonField(createOrderResponse, "id"));
 
-        // 2. Stub MP preference creation
-        mp.stubFor(post(urlEqualTo("/checkout/preferences"))
+        // 2. Stub MP /v1/orders
+        mp.stubFor(WireMock.post(urlEqualTo("/v1/orders"))
                 .willReturn(aResponse().withStatus(201)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
                                 {
-                                    "id": "pref_IT_1",
-                                    "init_point": "https://mp.com/init/IT_1",
-                                    "sandbox_init_point": "https://sandbox.mp.com/init/IT_1"
+                                    "id": "ORDTST01IT1",
+                                    "status": "created",
+                                    "checkout_url": "https://sandbox.mp.com/checkout/ORDTST01IT1",
+                                    "external_reference": "%s"
                                 }
-                                """)));
+                                """.formatted(orderId))));
 
         // 3. Initiate payment
         mvc.perform(post("/api/orders/{id}/payments", orderId)
                         .contentType("application/json")
                         .content("{\"provider\": \"MERCADOPAGO\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.providerReferenceId", is("pref_IT_1")))
-                .andExpect(jsonPath("$.initUrl", is("https://sandbox.mp.com/init/IT_1")))
+                .andExpect(jsonPath("$.providerReferenceId", is("ORDTST01IT1")))
+                .andExpect(jsonPath("$.initUrl", is("https://sandbox.mp.com/checkout/ORDTST01IT1")))
                 .andExpect(jsonPath("$.status", is("PENDING")));
+
+        // Verify Orders API was called with the right shape + idempotency key
+        mp.verify(postRequestedFor(urlEqualTo("/v1/orders"))
+                .withHeader("X-Idempotency-Key", matching("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                .withRequestBody(matchingJsonPath("$.type", equalTo("online")))
+                .withRequestBody(matchingJsonPath("$.processing_mode", equalTo("manual")))
+                .withRequestBody(matchingJsonPath("$.total_amount", equalTo("50000.00")))
+                .withRequestBody(matchingJsonPath("$.external_reference", equalTo(orderId.toString()))));
 
         assertThat(orderRepo.findById(orderId)).get()
                 .extracting("status").isEqualTo(OrderStatus.AWAITING_PAYMENT);
@@ -152,8 +160,52 @@ class MercadoPagoFlowIntegrationTest {
         assertThat(payments).hasSize(1);
         assertThat(payments.get(0).getStatus()).isEqualTo(PaymentStatus.APPROVED);
         assertThat(payments.get(0).getExternalPaymentId()).isEqualTo(dataId);
-        assertThat(payments.get(0).getProviderReferenceId()).isEqualTo("pref_IT_1");
+        assertThat(payments.get(0).getProviderReferenceId()).isEqualTo("ORDTST01IT1");
         assertThat(payments.get(0).getProvider()).isEqualTo(ProviderType.MERCADOPAGO);
+    }
+
+    @Test
+    void secondPaymentAttemptReusesExistingPendingPayment() throws Exception {
+        String orderJson = mvc.perform(post("/api/orders")
+                        .contentType("application/json")
+                        .content("""
+                                {"externalReference":"IT-ORDER-DOUBLE","amount":1000,"currency":"COP"}
+                                """))
+                .andReturn().getResponse().getContentAsString();
+        UUID orderId = UUID.fromString(extractJsonField(orderJson, "id"));
+
+        mp.stubFor(WireMock.post(urlEqualTo("/v1/orders"))
+                .willReturn(okJson("""
+                        {"id":"ORDTST01DBL","status":"created","checkout_url":"https://sandbox.mp.com/dbl"}
+                        """)));
+
+        // First attempt — calls MP, creates a Payment
+        String first = mvc.perform(post("/api/orders/{id}/payments", orderId)
+                        .contentType("application/json")
+                        .content("{\"provider\": \"MERCADOPAGO\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        mp.resetRequests();
+
+        // Second attempt — must reuse the first Payment without re-calling MP
+        String second = mvc.perform(post("/api/orders/{id}/payments", orderId)
+                        .contentType("application/json")
+                        .content("{\"provider\": \"MERCADOPAGO\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(extractJsonField(first, "paymentId"))
+                .isEqualTo(extractJsonField(second, "paymentId"));
+        assertThat(extractJsonField(first, "providerReferenceId"))
+                .isEqualTo(extractJsonField(second, "providerReferenceId"));
+        assertThat(extractJsonField(first, "initUrl"))
+                .isEqualTo(extractJsonField(second, "initUrl"));
+
+        mp.verify(0, postRequestedFor(urlEqualTo("/v1/orders")));
+
+        List<Payment> payments = paymentRepo.findByOrderId(orderId);
+        assertThat(payments).hasSize(1);
     }
 
     @Test
@@ -166,9 +218,9 @@ class MercadoPagoFlowIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         UUID orderId = UUID.fromString(extractJsonField(orderJson, "id"));
 
-        mp.stubFor(post(urlEqualTo("/checkout/preferences"))
+        mp.stubFor(WireMock.post(urlEqualTo("/v1/orders"))
                 .willReturn(okJson("""
-                        {"id":"pref_X","init_point":"u","sandbox_init_point":"u"}
+                        {"id":"ORDTST01BAD","status":"created","checkout_url":"https://sandbox.mp.com/bad"}
                         """)));
 
         mvc.perform(post("/api/orders/{id}/payments", orderId)
@@ -197,9 +249,9 @@ class MercadoPagoFlowIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         UUID orderId = UUID.fromString(extractJsonField(orderJson, "id"));
 
-        mp.stubFor(post(urlEqualTo("/checkout/preferences"))
+        mp.stubFor(WireMock.post(urlEqualTo("/v1/orders"))
                 .willReturn(okJson("""
-                        {"id":"pref_DUP","init_point":"u","sandbox_init_point":"u"}
+                        {"id":"ORDTST01DUP","status":"created","checkout_url":"https://sandbox.mp.com/dup"}
                         """)));
         mvc.perform(post("/api/orders/{id}/payments", orderId)
                         .contentType("application/json")

@@ -7,6 +7,13 @@ import com.aesalas.paymentlab.provider.PaymentInit;
 import com.aesalas.paymentlab.provider.PaymentProvider;
 import com.aesalas.paymentlab.provider.ProviderPaymentDetails;
 import com.aesalas.paymentlab.provider.ProviderWebhookEvent;
+import com.aesalas.paymentlab.provider.mercadopago.MercadoPagoRequests.Config;
+import com.aesalas.paymentlab.provider.mercadopago.MercadoPagoRequests.CreateOrderRequest;
+import com.aesalas.paymentlab.provider.mercadopago.MercadoPagoRequests.Item;
+import com.aesalas.paymentlab.provider.mercadopago.MercadoPagoRequests.Online;
+import com.aesalas.paymentlab.provider.mercadopago.MercadoPagoRequests.Payer;
+import com.aesalas.paymentlab.provider.mercadopago.MercadoPagoResponses.CreateOrder;
+import com.aesalas.paymentlab.provider.mercadopago.MercadoPagoResponses.PaymentDetails;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -20,7 +27,16 @@ import org.springframework.web.client.RestClient;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
+/**
+ * MercadoPago Checkout Pro integration via the new Orders API ({@code POST /v1/orders}).
+ *
+ * <p>Note on webhooks: with the Orders API the {@code notification_url} is NOT part
+ * of the request body. The webhook destination is configured globally for the
+ * MercadoPago application at
+ * https://www.mercadopago.com.co/developers/panel/app/{app}/webhooks</p>
+ */
 @Component
 public class MercadoPagoProvider implements PaymentProvider {
 
@@ -45,6 +61,7 @@ public class MercadoPagoProvider implements PaymentProvider {
                 .baseUrl(config.getBaseUrl())
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + config.getAccessToken())
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
                 .build();
     }
 
@@ -54,70 +71,76 @@ public class MercadoPagoProvider implements PaymentProvider {
     }
 
     @Override
-    public PaymentInit createPayment(Order order) {
-        Map<String, Object> request = Map.of(
-                "items", List.of(Map.of(
-                        "title", order.getDescription() != null && !order.getDescription().isBlank()
-                                ? order.getDescription()
-                                : "Order " + order.getExternalReference(),
-                        "quantity", 1,
-                        "unit_price", order.getAmount(),
-                        "currency_id", order.getCurrency()
-                )),
-                "external_reference", order.getId().toString(),
-                "notification_url", publicUrl + "/webhooks/MERCADOPAGO",
-                "back_urls", Map.of(
-                        "success", publicUrl + "/payment/success",
-                        "failure", publicUrl + "/payment/failure",
-                        "pending", publicUrl + "/payment/pending"
-                ),
-                "auto_return", "approved"
+    public PaymentInit createPayment(Order order, UUID attemptId) {
+        String totalAmount = order.getAmount().toPlainString();
+
+        String itemTitle = order.getDescription() != null && !order.getDescription().isBlank()
+                ? order.getDescription()
+                : "Order " + order.getExternalReference();
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                "online",
+                "manual",
+                totalAmount,
+                order.getId().toString(),
+                itemTitle,
+                new Payer(config.getDefaultPayerEmail()),
+                List.of(new Item(itemTitle, 1, totalAmount)),
+                new Config(new Online(
+                        publicUrl + "/payment/success",
+                        publicUrl + "/payment/failure",
+                        publicUrl + "/payment/pending",
+                        "approved"
+                ))
         );
 
-        Map<String, Object> response = restClient.post()
-                .uri("/checkout/preferences")
+        Map<String, Object> raw = restClient.post()
+                .uri("/v1/orders")
+                .header("X-Idempotency-Key", attemptId.toString())
                 .body(request)
                 .retrieve()
                 .body(JSON_MAP);
 
-        if (response == null) {
-            throw new IllegalStateException("MercadoPago returned empty response for preference creation");
+        if (raw == null) {
+            throw new IllegalStateException("MercadoPago returned empty response for order creation");
         }
 
-        String preferenceId = String.valueOf(response.get("id"));
-        String initUrl = config.isSandbox()
-                ? (String) response.getOrDefault("sandbox_init_point", response.get("init_point"))
-                : (String) response.get("init_point");
+        CreateOrder response = CreateOrder.fromMap(raw);
 
-        log.info("MercadoPago preference created id={} order={}", preferenceId, order.getId());
+        log.info("MercadoPago order created id={} localOrder={}", response.id(), order.getId());
 
-        return new PaymentInit(preferenceId, null, initUrl, response);
+        return new PaymentInit(response.id(), null, response.checkoutUrl(), response.raw());
     }
 
     @Override
     public ProviderPaymentDetails fetchDetails(String externalPaymentId) {
-        Map<String, Object> response = restClient.get()
+        // TODO(orders-webhook): once the Orders webhook format is confirmed, this may need
+        // to switch to GET /v1/orders/{id} for order-level events. For now payments still
+        // work via GET /v1/payments/{id} (the Payments API wasn't removed).
+        Map<String, Object> raw = restClient.get()
                 .uri("/v1/payments/{id}", externalPaymentId)
                 .retrieve()
                 .body(JSON_MAP);
 
-        if (response == null) {
+        if (raw == null) {
             throw new IllegalStateException(
                     "MercadoPago returned empty response for payment " + externalPaymentId);
         }
 
-        String mpStatus = (String) response.get("status");
-        String externalReference = (String) response.get("external_reference");
+        PaymentDetails details = PaymentDetails.fromMap(raw);
 
         return new ProviderPaymentDetails(
                 externalPaymentId,
-                externalReference,
-                MercadoPagoStatusMapper.map(mpStatus),
-                response);
+                details.externalReference(),
+                MercadoPagoStatusMapper.map(details.status()),
+                details.raw());
     }
 
     @Override
     public ProviderWebhookEvent parseWebhook(HttpHeaders headers, String body) {
+        // TODO(orders-webhook): verify event format once docs are confirmed. The Preferences
+        // webhook format was {id, type:"payment", data:{id:paymentId}}. Orders may introduce
+        // "order.*" event types with data.id = orderId instead of paymentId.
         Map<String, Object> parsed;
         try {
             parsed = mapper.readValue(body, new TypeReference<>() { });
@@ -139,7 +162,6 @@ public class MercadoPagoProvider implements PaymentProvider {
         boolean valid = MercadoPagoSignatureValidator.isValid(
                 signatureHeader, requestId, dataId, config.getWebhookSecret());
 
-        // status is null — MP webhooks don't carry it; WebhookService will call fetchDetails
         return new ProviderWebhookEvent(eventId, eventType, dataId, null, valid, parsed);
     }
 }

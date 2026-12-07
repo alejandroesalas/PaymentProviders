@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -42,26 +43,35 @@ class MercadoPagoProviderTest {
         config.setAccessToken("TEST-access-token");
         config.setWebhookSecret(WEBHOOK_SECRET);
         config.setBaseUrl(mp.baseUrl());
-        config.setSandbox(true);
+        config.setDefaultPayerEmail("test_user@testuser.com");
 
+        // Force HTTP/1.1 so WireMock (Jetty) doesn't trip on the JDK client's HTTP/2 default.
         provider = new MercadoPagoProvider(
-                RestClient.builder(),
+                RestClient.builder().requestFactory(new SimpleClientHttpRequestFactory()),
                 config,
                 "https://my-tunnel.ngrok.io",
                 new ObjectMapper());
     }
 
     @Test
-    void createPaymentSendsExpectedRequestAndParsesResponse() {
-        mp.stubFor(post(urlEqualTo("/checkout/preferences"))
+    void createPaymentSendsOrdersApiRequestAndParsesResponse() {
+        mp.stubFor(post(urlEqualTo("/v1/orders"))
                 .willReturn(aResponse()
                         .withStatus(201)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
                                 {
-                                    "id": "pref_1234567890",
-                                    "init_point": "https://www.mercadopago.com/checkout/v1/redirect?pref=1234567890",
-                                    "sandbox_init_point": "https://sandbox.mercadopago.com/checkout/v1/redirect?pref=1234567890"
+                                    "id": "ORDTST01ABC123XYZ",
+                                    "type": "online",
+                                    "processing_mode": "manual",
+                                    "status": "created",
+                                    "status_detail": "created",
+                                    "external_reference": "11111111-2222-3333-4444-555555555555",
+                                    "total_amount": "50000.00",
+                                    "total_paid_amount": "0.00",
+                                    "checkout_url": "https://www.mercadopago.com.co/checkout/v1/redirect?order_id=ORDTST01ABC123XYZ",
+                                    "country_code": "COL",
+                                    "currency": "COP"
                                 }
                                 """)));
 
@@ -73,21 +83,48 @@ class MercadoPagoProviderTest {
                 OrderStatus.PENDING,
                 "Test purchase");
 
-        PaymentInit init = provider.createPayment(order);
+        UUID attemptId = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
 
-        assertThat(init.providerReferenceId()).isEqualTo("pref_1234567890");
+        PaymentInit init = provider.createPayment(order, attemptId);
+
+        assertThat(init.providerReferenceId()).isEqualTo("ORDTST01ABC123XYZ");
         assertThat(init.externalPaymentId()).isNull();
-        assertThat(init.initUrl()).contains("sandbox.mercadopago.com");
-        assertThat(init.rawResponse()).containsKey("init_point");
+        assertThat(init.initUrl())
+                .isEqualTo("https://www.mercadopago.com.co/checkout/v1/redirect?order_id=ORDTST01ABC123XYZ");
+        assertThat(init.rawResponse()).containsKey("checkout_url");
 
-        mp.verify(postRequestedFor(urlEqualTo("/checkout/preferences"))
+        mp.verify(postRequestedFor(urlEqualTo("/v1/orders"))
                 .withHeader("Authorization", equalTo("Bearer TEST-access-token"))
+                .withHeader("X-Idempotency-Key", equalTo(attemptId.toString()))
+                .withRequestBody(matchingJsonPath("$.type", equalTo("online")))
+                .withRequestBody(matchingJsonPath("$.processing_mode", equalTo("manual")))
+                .withRequestBody(matchingJsonPath("$.total_amount", equalTo("50000.00")))
                 .withRequestBody(matchingJsonPath("$.external_reference",
                         equalTo("11111111-2222-3333-4444-555555555555")))
-                .withRequestBody(matchingJsonPath("$.notification_url",
-                        equalTo("https://my-tunnel.ngrok.io/webhooks/MERCADOPAGO")))
-                .withRequestBody(matchingJsonPath("$.items[0].currency_id", equalTo("COP")))
-                .withRequestBody(matchingJsonPath("$.items[0].unit_price", equalTo("50000.00"))));
+                .withRequestBody(matchingJsonPath("$.payer.email", equalTo("test_user@testuser.com")))
+                .withRequestBody(matchingJsonPath("$.items[0].title", equalTo("Test purchase")))
+                .withRequestBody(matchingJsonPath("$.items[0].unit_price", equalTo("50000.00")))
+                .withRequestBody(matchingJsonPath("$.items[0].quantity", equalTo("1")))
+                .withRequestBody(matchingJsonPath("$.config.online.success_url",
+                        equalTo("https://my-tunnel.ngrok.io/payment/success")))
+                .withRequestBody(matchingJsonPath("$.config.online.auto_return", equalTo("approved"))));
+    }
+
+    @Test
+    void createPaymentFallsBackToExternalReferenceWhenDescriptionBlank() {
+        mp.stubFor(post(urlEqualTo("/v1/orders"))
+                .willReturn(okJson("""
+                        {"id":"ORDX","checkout_url":"https://mp.com/x","status":"created"}
+                        """)));
+
+        Order order = new Order(
+                UUID.randomUUID(), "ORD-FALLBACK", new BigDecimal("1000.00"),
+                "COP", OrderStatus.PENDING, null);
+
+        provider.createPayment(order, UUID.randomUUID());
+
+        mp.verify(postRequestedFor(urlEqualTo("/v1/orders"))
+                .withRequestBody(matchingJsonPath("$.items[0].title", equalTo("Order ORD-FALLBACK"))));
     }
 
     @Test
@@ -179,7 +216,7 @@ class MercadoPagoProviderTest {
 
     @Test
     void parseWebhookRejectsMissingHeaders() {
-        HttpHeaders headers = new HttpHeaders(); // no signature headers at all
+        HttpHeaders headers = new HttpHeaders();
 
         String body = """
                 {"id": 1, "type": "payment", "data": {"id": "999"}}
