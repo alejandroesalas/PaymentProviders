@@ -132,6 +132,27 @@ payments-lab/
 9. [ ] Pruebas de integración.
 10. [ ] Despliegue de demo (por ejemplo en Railway).
 
+## Mejoras productivas futuras (post-MVP)
+
+Piezas que un sistema de pagos "de verdad" tiene y que nuestro modelo simple no cubre.
+No se abordan en los primeros PRs — notas para no perderlas de vista:
+
+- [ ] **`PaymentIntent` entre `Order` y `Payment`.** Agrupa reintentos bajo una "intención de pago"
+      concreta (ej. "pagar con MP"), permite retries automáticos coordinados. Modelo estilo Stripe.
+- [ ] **Tabla `payment_events` / state log.** Fila por cada transición (`created`, `redirected`,
+      `webhook_received`, `status_changed`). Oro para debugging de incidentes y auditoría.
+- [ ] **Outbox pattern para side-effects.** El `UPDATE order SET status=PAID` y el "mandar email de
+      confirmación" no deben vivir en la misma transacción. Publicar evento `OrderPaid` a una tabla
+      outbox + worker consumer (o Kafka/RabbitMQ).
+- [ ] **Refunds / disputes / chargebacks.** Tablas propias (`refunds`, `disputes`) enlazadas al
+      `payment_id`, con su propio ciclo de vida y webhooks (`chargeback.created`, etc).
+- [ ] **Separación auth vs capture.** Autorizar la tarjeta ahora, capturar después (patrón común
+      en marketplaces y suscripciones).
+- [ ] **Correlation ID / tracing distribuido.** ID único que viaja desde el request del frontend
+      hasta el webhook, pegado a cada log line.
+- [ ] **Métricas por provider.** Tasa de aprobación, latencia media del webhook, % órdenes
+      expiradas — para dashboards y alertas.
+
 ## Seguridad
 
 - Usar únicamente credenciales **sandbox**.
