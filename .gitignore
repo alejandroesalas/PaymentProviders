@@ -1,0 +1,22 @@
+# Secretos
+.env
+*.pem
+*.key
+
+# Java / Maven / Gradle
+target/
+build/
+.gradle/
+*.class
+*.log
+
+# Node / React
+node_modules/
+dist/
+.vite/
+
+# IDEs y sistema
+.idea/
+.vscode/
+*.iml
+.DS_Store
