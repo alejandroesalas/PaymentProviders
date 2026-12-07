@@ -20,3 +20,6 @@ dist/
 .vscode/
 *.iml
 .DS_Store
+
+# Session skill progress files
+.mp-integrate-progress.md

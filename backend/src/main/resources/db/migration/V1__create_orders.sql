@@ -2,7 +2,7 @@ CREATE TABLE orders (
     id                  UUID         PRIMARY KEY,
     external_reference  VARCHAR(50)  NOT NULL UNIQUE,
     amount              NUMERIC(12,2) NOT NULL CHECK (amount > 0),
-    currency            CHAR(3)       NOT NULL,
+    currency            VARCHAR(3)    NOT NULL,
     status              VARCHAR(20)   NOT NULL,
     description         TEXT,
     created_at          TIMESTAMPTZ   NOT NULL DEFAULT now(),

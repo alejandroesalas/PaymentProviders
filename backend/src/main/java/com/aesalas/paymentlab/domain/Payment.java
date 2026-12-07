@@ -24,6 +24,9 @@ public class Payment {
     @Column(nullable = false, length = 20)
     private ProviderType provider;
 
+    @Column(name = "provider_reference_id", length = 100)
+    private String providerReferenceId;
+
     @Column(name = "external_payment_id", length = 100)
     private String externalPaymentId;
 
@@ -58,6 +61,7 @@ public class Payment {
     public UUID getId() { return id; }
     public UUID getOrderId() { return orderId; }
     public ProviderType getProvider() { return provider; }
+    public String getProviderReferenceId() { return providerReferenceId; }
     public String getExternalPaymentId() { return externalPaymentId; }
     public PaymentStatus getStatus() { return status; }
     public String getInitUrl() { return initUrl; }
@@ -65,6 +69,7 @@ public class Payment {
     public OffsetDateTime getCreatedAt() { return createdAt; }
     public OffsetDateTime getUpdatedAt() { return updatedAt; }
 
+    public void setProviderReferenceId(String providerReferenceId) { this.providerReferenceId = providerReferenceId; }
     public void setExternalPaymentId(String externalPaymentId) { this.externalPaymentId = externalPaymentId; }
     public void setStatus(PaymentStatus status) { this.status = status; }
     public void setInitUrl(String initUrl) { this.initUrl = initUrl; }

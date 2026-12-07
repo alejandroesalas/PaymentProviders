@@ -1,10 +1,12 @@
 package com.aesalas.paymentlab.service;
 
-import com.aesalas.paymentlab.domain.ProviderType;
-import com.aesalas.paymentlab.domain.WebhookEvent;
+import com.aesalas.paymentlab.domain.*;
 import com.aesalas.paymentlab.provider.PaymentProvider;
 import com.aesalas.paymentlab.provider.PaymentProviderRegistry;
+import com.aesalas.paymentlab.provider.ProviderPaymentDetails;
 import com.aesalas.paymentlab.provider.ProviderWebhookEvent;
+import com.aesalas.paymentlab.repository.OrderRepository;
+import com.aesalas.paymentlab.repository.PaymentRepository;
 import com.aesalas.paymentlab.repository.WebhookEventRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,7 +14,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Optional;
+import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 
 @Service
@@ -22,10 +25,17 @@ public class WebhookService {
 
     private final PaymentProviderRegistry providers;
     private final WebhookEventRepository webhookRepo;
+    private final OrderRepository orderRepo;
+    private final PaymentRepository paymentRepo;
 
-    public WebhookService(PaymentProviderRegistry providers, WebhookEventRepository webhookRepo) {
+    public WebhookService(PaymentProviderRegistry providers,
+                          WebhookEventRepository webhookRepo,
+                          OrderRepository orderRepo,
+                          PaymentRepository paymentRepo) {
         this.providers = providers;
         this.webhookRepo = webhookRepo;
+        this.orderRepo = orderRepo;
+        this.paymentRepo = paymentRepo;
     }
 
     @Transactional
@@ -34,12 +44,11 @@ public class WebhookService {
         ProviderWebhookEvent event = provider.parseWebhook(headers, body);
 
         if (!event.signatureValid()) {
-            log.warn("Invalid webhook signature for provider={} eventId={}", providerType, event.eventId());
+            log.warn("Invalid webhook signature provider={} eventId={}", providerType, event.eventId());
             return WebhookOutcome.INVALID_SIGNATURE;
         }
 
-        Optional<WebhookEvent> existing = webhookRepo.findByProviderAndEventId(provider.type(), event.eventId());
-        if (existing.isPresent()) {
+        if (webhookRepo.existsByProviderAndEventId(provider.type(), event.eventId())) {
             log.info("Duplicate webhook ignored provider={} eventId={}", providerType, event.eventId());
             return WebhookOutcome.DUPLICATE;
         }
@@ -50,14 +59,56 @@ public class WebhookService {
                 event.eventId(),
                 event.eventType(),
                 event.payload(),
-                true
-        );
+                true);
         webhookRepo.save(record);
 
-        // TODO: dispatch to payment update handler once providers are implemented
-        record.markProcessed();
+        PaymentStatus status = event.status();
+        String externalReference = null;
+        String externalPaymentId = event.externalPaymentId();
 
+        if (status == null) {
+            ProviderPaymentDetails details = provider.fetchDetails(event.externalPaymentId());
+            status = details.status();
+            externalReference = details.externalReference();
+        }
+
+        applyPaymentUpdate(provider.type(), externalPaymentId, externalReference, status);
+
+        record.markProcessed();
         return WebhookOutcome.ACCEPTED;
+    }
+
+    private void applyPaymentUpdate(ProviderType providerType, String externalPaymentId,
+                                    String externalReference, PaymentStatus status) {
+        if (externalReference == null) {
+            log.warn("Webhook processed without external_reference; cannot correlate order. " +
+                    "provider={} externalPaymentId={}", providerType, externalPaymentId);
+            return;
+        }
+
+        UUID orderId = UUID.fromString(externalReference);
+        Order order = orderRepo.findById(orderId)
+                .orElseThrow(() -> new NoSuchElementException(
+                        "Order referenced by webhook not found: " + orderId));
+
+        List<Payment> orderPayments = paymentRepo.findByOrderId(orderId);
+        Payment payment = orderPayments.stream()
+                .filter(p -> p.getProvider() == providerType)
+                .findFirst()
+                .orElseThrow(() -> new NoSuchElementException(
+                        "No payment for order " + orderId + " with provider " + providerType));
+
+        if (externalPaymentId != null) {
+            payment.setExternalPaymentId(externalPaymentId);
+        }
+        payment.setStatus(status);
+
+        switch (status) {
+            case APPROVED -> order.setStatus(OrderStatus.PAID);
+            case REJECTED, CANCELLED -> order.setStatus(OrderStatus.FAILED);
+            case REFUNDED -> order.setStatus(OrderStatus.REFUNDED);
+            default -> { /* keep AWAITING_PAYMENT */ }
+        }
     }
 
     public enum WebhookOutcome { ACCEPTED, DUPLICATE, INVALID_SIGNATURE }

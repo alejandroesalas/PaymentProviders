@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -37,9 +38,25 @@ public class PaymentService {
         }
 
         PaymentProvider provider = providers.get(providerType);
-        PaymentInit init = provider.createPayment(order);
 
-        Payment payment = new Payment(UUID.randomUUID(), orderId, provider.type(), PaymentStatus.CREATED);
+        // Application-level idempotency: if there is already a PENDING payment attempt
+        // for this (order, provider), reuse it instead of creating a second resource
+        // at the gateway. Protects against duplicate POST /api/orders/{id}/payments
+        // from UI double-click or client retry (the gateway's X-Idempotency-Key only
+        // catches lower-level duplicates within a single attempt).
+        Optional<Payment> existing = paymentRepo.findFirstByOrderIdAndProviderAndStatus(
+                orderId, provider.type(), PaymentStatus.PENDING);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        // payment.id doubles as the X-Idempotency-Key sent to the gateway, so a retried
+        // HTTP call within this attempt won't create a second resource at the provider.
+        UUID paymentId = UUID.randomUUID();
+        PaymentInit init = provider.createPayment(order, paymentId);
+
+        Payment payment = new Payment(paymentId, orderId, provider.type(), PaymentStatus.PENDING);
+        payment.setProviderReferenceId(init.providerReferenceId());
         payment.setExternalPaymentId(init.externalPaymentId());
         payment.setInitUrl(init.initUrl());
         payment.setRawResponse(init.rawResponse());
