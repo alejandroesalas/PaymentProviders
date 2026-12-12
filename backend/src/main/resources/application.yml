@@ -39,6 +39,11 @@ mercadopago:
   base-url: https://api.mercadopago.com
   default-payer-email: ${MERCADOPAGO_PAYER_EMAIL:test_user@testuser.com}
 
+bold:
+  identity-key: ${BOLD_IDENTITY_KEY:}
+  secret-key: ${BOLD_SECRET_KEY:}
+  base-url: https://integrations.api.bold.co
+
 management:
   endpoints:
     web:

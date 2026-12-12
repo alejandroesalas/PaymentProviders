@@ -9,5 +9,6 @@ Los diagramas están escritos en [Mermaid](https://mermaid.js.org/), que GitHub 
 | 03 | [Webhooks](03-webhook-processing.md) | Validación de firma, idempotencia y respuesta rápida |
 | 04 | [Conciliación](04-reconciliation-job.md) | Job que consulta pagos pendientes cuando el webhook no llega |
 | 05 | [Estados](05-order-states.md) | Estados de la orden y transiciones permitidas |
+| 06 | [Bold](06-bold-flow.md) | Payment Links, webhook con status embebido, firma base64-then-HMAC |
 
 Los nombres de endpoints de las pasarelas y los campos exactos deben contrastarse con la documentación oficial enlazada en [../providers/README.md](../providers/README.md).

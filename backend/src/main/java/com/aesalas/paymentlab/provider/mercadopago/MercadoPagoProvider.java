@@ -162,6 +162,6 @@ public class MercadoPagoProvider implements PaymentProvider {
         boolean valid = MercadoPagoSignatureValidator.isValid(
                 signatureHeader, requestId, dataId, config.getWebhookSecret());
 
-        return new ProviderWebhookEvent(eventId, eventType, dataId, null, valid, parsed);
+        return new ProviderWebhookEvent(eventId, eventType, dataId, null, null, valid, parsed);
     }
 }

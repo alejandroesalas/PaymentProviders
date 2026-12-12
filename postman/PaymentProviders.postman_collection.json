@@ -348,6 +348,128 @@
           }
         }
       ]
+    },
+    {
+      "name": "10. Initiate payment (BOLD)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"provider\": \"BOLD\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/orders/{{orderId}}/payments",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders", "{{orderId}}", "payments"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Response has Bold payment_link and checkout URL\", () => {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.paymentId).to.be.a(\"string\");",
+              "    pm.expect(body.providerReferenceId).to.match(/^LNK_/);",
+              "    pm.expect(body.initUrl).to.include(\"checkout.bold.co\");",
+              "    pm.expect(body.status).to.eql(\"PENDING\");",
+              "    pm.environment.set(\"boldPaymentId\", body.paymentId);",
+              "    pm.environment.set(\"boldPaymentLink\", body.providerReferenceId);",
+              "    pm.environment.set(\"boldCheckoutUrl\", body.initUrl);",
+              "    console.log(\"\");",
+              "    console.log(\"=== Abre en el browser para pagar en Bold sandbox ===\");",
+              "    console.log(body.initUrl);",
+              "    console.log(\"\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "11. Webhook (BOLD) — valid signature",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"id\": \"n-postman-{{$timestamp}}\",\n    \"type\": \"SALE_APPROVED\",\n    \"subject\": \"TX-POSTMAN-001\",\n    \"data\": {\n        \"payment_id\": \"pay-postman-1\",\n        \"metadata\": {\"reference\": \"{{orderId}}\"}\n    }\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/webhooks/BOLD",
+          "host": ["{{baseUrl}}"],
+          "path": ["webhooks", "BOLD"]
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Bold signature: hex(HMAC-SHA256(secret, base64(rawBody)))",
+              "const secret = pm.environment.get(\"boldWebhookSecret\");",
+              "if (!secret) {",
+              "    throw new Error(\"Missing env var boldWebhookSecret — set it to your Bold test secret key.\");",
+              "}",
+              "const rawBody = pm.variables.replaceIn(pm.request.body.raw);",
+              "const base64Body = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(rawBody));",
+              "const signature = CryptoJS.HmacSHA256(base64Body, secret).toString(CryptoJS.enc.Hex);",
+              "pm.request.headers.upsert({ key: \"x-bold-signature\", value: signature });",
+              "console.log(\"Computed x-bold-signature:\", signature);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "12. Webhook (BOLD) — invalid signature (should fail with 401)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "x-bold-signature", "value": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"id\": \"n-tampered\",\n    \"type\": \"SALE_APPROVED\",\n    \"subject\": \"TX-TAMPERED\",\n    \"data\": {\"metadata\": {\"reference\": \"{{orderId}}\"}}\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/webhooks/BOLD",
+          "host": ["{{baseUrl}}"],
+          "path": ["webhooks", "BOLD"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"401 Unauthorized when signature is invalid\", () => {",
+              "    pm.response.to.have.status(401);",
+              "});"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

@@ -63,13 +63,17 @@ public class WebhookService {
         webhookRepo.save(record);
 
         PaymentStatus status = event.status();
-        String externalReference = null;
+        String externalReference = event.externalReference();
         String externalPaymentId = event.externalPaymentId();
 
-        if (status == null) {
+        if (status == null || externalReference == null) {
             ProviderPaymentDetails details = provider.fetchDetails(event.externalPaymentId());
-            status = details.status();
-            externalReference = details.externalReference();
+            if (status == null) {
+                status = details.status();
+            }
+            if (externalReference == null) {
+                externalReference = details.externalReference();
+            }
         }
 
         applyPaymentUpdate(provider.type(), externalPaymentId, externalReference, status);
