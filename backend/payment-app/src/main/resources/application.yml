@@ -44,6 +44,14 @@ bold:
   secret-key: ${BOLD_SECRET_KEY:}
   base-url: https://integrations.api.bold.co
 
+wompi:
+  public-key: ${WOMPI_PUBLIC_KEY:}
+  private-key: ${WOMPI_PRIVATE_KEY:}
+  integrity-secret: ${WOMPI_INTEGRITY_SECRET:}
+  events-secret: ${WOMPI_EVENTS_SECRET:}
+  base-url: https://production.wompi.co/v1
+  checkout-url: https://checkout.wompi.co/p/
+
 management:
   endpoints:
     web:

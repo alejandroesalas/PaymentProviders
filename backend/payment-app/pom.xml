@@ -28,6 +28,10 @@
             <groupId>com.codeasysolutions.pay</groupId>
             <artifactId>payment-provider-bold</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.codeasysolutions.pay</groupId>
+            <artifactId>payment-provider-wompi</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

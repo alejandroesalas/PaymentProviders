@@ -18,6 +18,7 @@
         <module>payment-core</module>
         <module>payment-provider-mercadopago</module>
         <module>payment-provider-bold</module>
+        <module>payment-provider-wompi</module>
         <module>payment-app</module>
     </modules>
 
@@ -76,6 +77,11 @@
             <dependency>
                 <groupId>com.codeasysolutions.pay</groupId>
                 <artifactId>payment-provider-bold</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.codeasysolutions.pay</groupId>
+                <artifactId>payment-provider-wompi</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>
