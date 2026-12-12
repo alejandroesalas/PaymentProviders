@@ -1,0 +1,353 @@
+{
+  "info": {
+    "name": "PaymentProviders — paymentlab-backend",
+    "description": "Collection para probar la API del lab de integración de pasarelas (MercadoPago Checkout Pro via Orders API).\n\n## Uso\n\n1. Importa también `PaymentProviders.postman_environment.json`.\n2. Selecciona el entorno \"paymentlab-local\" en Postman.\n3. Ejecuta los requests en orden (los IDs se auto-guardan como variables de entorno).\n\n## Flujo\n\n1. **Health check** → verifica que el backend está arriba.\n2. **Create order** → crea `Order` local, guarda `orderId`.\n3. **Get order** → consulta estado (debería ser PENDING).\n4. **Initiate payment (MERCADOPAGO)** → llama a MP Orders API, guarda `paymentId` + `checkoutUrl`. Abre el `checkoutUrl` en browser para pagar en sandbox.\n5. **Get order (after payment)** → verifica status (sin webhook en Nivel 1 queda en AWAITING_PAYMENT).\n6. **Create order (idempotency)** → prueba el header `Idempotency-Key`: dos llamadas con el mismo UUID devuelven el mismo order.\n7. **Initiate payment (double-click)** → segunda llamada en el mismo order reusa el Payment PENDING existente.\n8. **Simulate webhook** (opcional, solo Nivel 2 con MP real o para probar la ruta): manda un webhook con firma precomputada.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0. Health check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/actuator/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["actuator", "health"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Backend is UP\", () => {",
+              "    pm.response.to.have.status(200);",
+              "    pm.expect(pm.response.json().status).to.eql(\"UP\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Create order",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"externalReference\": \"ORD-{{$timestamp}}\",\n    \"amount\": 50000.00,\n    \"currency\": \"COP\",\n    \"description\": \"Prueba desde Postman\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/orders",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+              "pm.test(\"Response has id and status=PENDING\", () => {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.id).to.be.a(\"string\");",
+              "    pm.expect(body.status).to.eql(\"PENDING\");",
+              "    pm.expect(body.amount).to.eql(50000);",
+              "    pm.expect(body.currency).to.eql(\"COP\");",
+              "    // Save orderId for subsequent requests",
+              "    pm.environment.set(\"orderId\", body.id);",
+              "    pm.environment.set(\"externalReference\", body.externalReference);",
+              "    console.log(\"Saved orderId =\", body.id);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Get order",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/orders/{{orderId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders", "{{orderId}}"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Order matches saved id\", () => {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.id).to.eql(pm.environment.get(\"orderId\"));",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Initiate payment (MERCADOPAGO)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"provider\": \"MERCADOPAGO\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/orders/{{orderId}}/payments",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders", "{{orderId}}", "payments"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Response has checkout_url and MP reference\", () => {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.paymentId).to.be.a(\"string\");",
+              "    pm.expect(body.providerReferenceId).to.be.a(\"string\");",
+              "    pm.expect(body.initUrl).to.include(\"mercadopago\");",
+              "    pm.expect(body.status).to.eql(\"PENDING\");",
+              "    pm.environment.set(\"paymentId\", body.paymentId);",
+              "    pm.environment.set(\"providerReferenceId\", body.providerReferenceId);",
+              "    pm.environment.set(\"checkoutUrl\", body.initUrl);",
+              "    console.log(\"\");",
+              "    console.log(\"=== Abre en el browser para pagar en sandbox ===\");",
+              "    console.log(body.initUrl);",
+              "    console.log(\"\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Get order (after initiate)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/orders/{{orderId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders", "{{orderId}}"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Order is AWAITING_PAYMENT\", () => {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.status).to.eql(\"AWAITING_PAYMENT\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Create order WITH Idempotency-Key (first call)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"externalReference\": \"ORD-IDEMP-{{$timestamp}}\",\n    \"amount\": 25000.00,\n    \"currency\": \"COP\",\n    \"description\": \"Test idempotency\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/orders",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders"]
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Generate a fresh idempotency key for this pair of requests",
+              "const uuid = [8,4,4,4,12].map(n => {",
+              "    let s = \"\";",
+              "    for (let i = 0; i < n; i++) s += Math.floor(Math.random()*16).toString(16);",
+              "    return s;",
+              "}).join(\"-\");",
+              "pm.environment.set(\"idempotencyKey\", uuid);",
+              "console.log(\"Using Idempotency-Key:\", uuid);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+              "pm.environment.set(\"idempotentOrderId\", pm.response.json().id);",
+              "console.log(\"First call created orderId =\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Create order WITH Idempotency-Key (retry, same key)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"externalReference\": \"ORD-IDEMP-RETRY-{{$timestamp}}\",\n    \"amount\": 25000.00,\n    \"currency\": \"COP\",\n    \"description\": \"Second call with same key\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/orders",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+              "pm.test(\"Second call returns the SAME order (cached response)\", () => {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.id).to.eql(pm.environment.get(\"idempotentOrderId\"));",
+              "});",
+              "console.log(\"Retry returned same orderId =\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Initiate payment again (double-click → reuse PENDING)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"provider\": \"MERCADOPAGO\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/orders/{{orderId}}/payments",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "orders", "{{orderId}}", "payments"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Returns the SAME paymentId as before (reused)\", () => {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.paymentId).to.eql(pm.environment.get(\"paymentId\"));",
+              "    pm.expect(body.providerReferenceId).to.eql(pm.environment.get(\"providerReferenceId\"));",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Webhook — unsigned (should fail with 401)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "x-signature", "value": "ts=1731000000,v1=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef" },
+          { "key": "x-request-id", "value": "postman-test-req-1" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"id\": 999001,\n    \"type\": \"payment\",\n    \"action\": \"payment.updated\",\n    \"data\": { \"id\": \"999001001\" }\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/webhooks/MERCADOPAGO",
+          "host": ["{{baseUrl}}"],
+          "path": ["webhooks", "MERCADOPAGO"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"401 Unauthorized when signature is invalid\", () => {",
+              "    pm.response.to.have.status(401);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "9. Webhook — unknown provider (should fail with 400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"id\": 1,\n    \"type\": \"payment\",\n    \"data\": {\"id\": \"1\"}\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/webhooks/FOO",
+          "host": ["{{baseUrl}}"],
+          "path": ["webhooks", "FOO"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"400 Bad Request for unknown provider\", () => {",
+              "    pm.response.to.have.status(400);",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
